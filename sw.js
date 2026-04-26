@@ -1,8 +1,9 @@
-// Имя кэша (обновлено для новой версии)
-const CACHE_NAME = 'notes-cache-v2';
+// Имена кэшей
+const STATIC_CACHE_NAME = 'app-shell-v2';
+const DYNAMIC_CACHE_NAME = 'dynamic-content-v1';
 
-// Список файлов для кэширования (включая иконки и манифест)
-const ASSETS = [
+// Статические ресурсы (App Shell)
+const STATIC_ASSETS = [
     '/',
     '/index.html',
     '/app.js',
@@ -18,14 +19,14 @@ const ASSETS = [
     '/icons/icon-152x152.png'
 ];
 
-// Установка Service Worker - кэшируем ресурсы
+// Установка Service Worker - кэшируем App Shell
 self.addEventListener('install', event => {
-    console.log('[SW] Установка...');
+    console.log('[SW] Установка App Shell...');
     event.waitUntil(
-        caches.open(CACHE_NAME)
+        caches.open(STATIC_CACHE_NAME)
             .then(cache => {
-                console.log('[SW] Кэширование ресурсов...');
-                return cache.addAll(ASSETS);
+                console.log('[SW] Кэширование статических ресурсов...');
+                return cache.addAll(STATIC_ASSETS);
             })
             .then(() => {
                 console.log('[SW] Кэширование завершено');
@@ -43,7 +44,7 @@ self.addEventListener('activate', event => {
     event.waitUntil(
         caches.keys().then(keys => {
             return Promise.all(
-                keys.filter(key => key !== CACHE_NAME)
+                keys.filter(key => key !== STATIC_CACHE_NAME && key !== DYNAMIC_CACHE_NAME)
                     .map(key => {
                         console.log('[SW] Удаление старого кэша:', key);
                         return caches.delete(key);
@@ -56,36 +57,61 @@ self.addEventListener('activate', event => {
     );
 });
 
-// Перехват fetch-запросов - стратегия "кэш с падением на сеть"
+// Перехват fetch-запросов с разными стратегиями
 self.addEventListener('fetch', event => {
+    const url = new URL(event.request.url);
+    
+    // Пропускаем запросы к другим источникам (например, к CDN chota)
+    if (url.origin !== location.origin) return;
+    
+    // Для динамических страниц (content/*) – стратегия Network First
+    if (url.pathname.startsWith('/content/')) {
+        event.respondWith(
+            fetch(event.request)
+                .then(networkResponse => {
+                    // Кэшируем свежий ответ
+                    const responseClone = networkResponse.clone();
+                    caches.open(DYNAMIC_CACHE_NAME).then(cache => {
+                        cache.put(event.request, responseClone);
+                    });
+                    console.log('[SW] Динамический контент из сети:', url.pathname);
+                    return networkResponse;
+                })
+                .catch(async () => {
+                    // Если сеть недоступна, берём из кэша
+                    const cachedResponse = await caches.match(event.request);
+                    if (cachedResponse) {
+                        console.log('[SW] Динамический контент из кэша:', url.pathname);
+                        return cachedResponse;
+                    }
+                    // Если контента нет в кэше, возвращаем home как fallback
+                    console.log('[SW] Fallback на home.html');
+                    return caches.match('/content/home.html');
+                })
+        );
+        return;
+    }
+    
+    // Для статических ресурсов – стратегия Cache First
     event.respondWith(
         caches.match(event.request)
-            .then(response => {
-                if (response) {
-                    console.log('[SW] Из кэша:', event.request.url);
-                    return response;
+            .then(cachedResponse => {
+                if (cachedResponse) {
+                    console.log('[SW] Статика из кэша:', url.pathname);
+                    return cachedResponse;
                 }
                 
-                console.log('[SW] Из сети:', event.request.url);
+                console.log('[SW] Статика из сети:', url.pathname);
                 return fetch(event.request).then(networkResponse => {
-                    if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
+                    if (!networkResponse || networkResponse.status !== 200) {
                         return networkResponse;
                     }
                     
-                    const responseToCache = networkResponse.clone();
-                    caches.open(CACHE_NAME).then(cache => {
-                        cache.put(event.request, responseToCache);
+                    const responseClone = networkResponse.clone();
+                    caches.open(STATIC_CACHE_NAME).then(cache => {
+                        cache.put(event.request, responseClone);
                     });
-                    
                     return networkResponse;
-                }).catch(() => {
-                    console.log('[SW] Офлайн, ресурс не найден в кэше:', event.request.url);
-                    if (event.request.headers.get('accept').includes('text/html')) {
-                        return new Response(
-                            '<html><body style="font-family: Arial; text-align: center; padding: 50px;"><h1>🔌 Нет соединения</h1><p>Страница недоступна офлайн. Проверьте подключение к интернету.</p><button onclick="location.reload()">Обновить</button></body></html>',
-                            { headers: { 'Content-Type': 'text/html' } }
-                        );
-                    }
                 });
             })
     );
