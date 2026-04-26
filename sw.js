@@ -1,11 +1,21 @@
-// Имя кэша (изменяйте при обновлении файлов)
-const CACHE_NAME = 'notes-cache-v1';
+// Имя кэша (обновлено для новой версии)
+const CACHE_NAME = 'notes-cache-v2';
 
-// Список файлов для кэширования
+// Список файлов для кэширования (включая иконки и манифест)
 const ASSETS = [
     '/',
     '/index.html',
-    '/app.js'
+    '/app.js',
+    '/manifest.json',
+    '/icons/favicon.ico',
+    '/icons/icon-16x16.png',
+    '/icons/icon-32x32.png',
+    '/icons/icon-48x48.png',
+    '/icons/icon-64x64.png',
+    '/icons/icon-128x128.png',
+    '/icons/icon-256x256.png',
+    '/icons/icon-512x512.png',
+    '/icons/icon-152x152.png'
 ];
 
 // Установка Service Worker - кэшируем ресурсы
@@ -19,7 +29,6 @@ self.addEventListener('install', event => {
             })
             .then(() => {
                 console.log('[SW] Кэширование завершено');
-                // Активируем сразу, без ожидания закрытия старых клиентов
                 return self.skipWaiting();
             })
             .catch(err => {
@@ -42,7 +51,6 @@ self.addEventListener('activate', event => {
             );
         }).then(() => {
             console.log('[SW] Активация завершена');
-            // Принимаем контроль над всеми клиентами
             return self.clients.claim();
         })
     );
@@ -53,21 +61,17 @@ self.addEventListener('fetch', event => {
     event.respondWith(
         caches.match(event.request)
             .then(response => {
-                // Если ресурс найден в кэше, возвращаем его
                 if (response) {
                     console.log('[SW] Из кэша:', event.request.url);
                     return response;
                 }
                 
-                // Иначе делаем запрос в сеть
                 console.log('[SW] Из сети:', event.request.url);
                 return fetch(event.request).then(networkResponse => {
-                    // Проверяем, получили ли валидный ответ
                     if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
                         return networkResponse;
                     }
                     
-                    // Клонируем ответ для сохранения в кэш
                     const responseToCache = networkResponse.clone();
                     caches.open(CACHE_NAME).then(cache => {
                         cache.put(event.request, responseToCache);
@@ -75,12 +79,10 @@ self.addEventListener('fetch', event => {
                     
                     return networkResponse;
                 }).catch(() => {
-                    // Если нет сети и ресурса в кэше, возвращаем fallback
                     console.log('[SW] Офлайн, ресурс не найден в кэше:', event.request.url);
-                    // Для HTML-страниц можно вернуть специальное сообщение
                     if (event.request.headers.get('accept').includes('text/html')) {
                         return new Response(
-                            '<html><body><h1>Нет соединения</h1><p>Страница недоступна офлайн. Проверьте подключение к интернету.</p></body></html>',
+                            '<html><body style="font-family: Arial; text-align: center; padding: 50px;"><h1>🔌 Нет соединения</h1><p>Страница недоступна офлайн. Проверьте подключение к интернету.</p><button onclick="location.reload()">Обновить</button></body></html>',
                             { headers: { 'Content-Type': 'text/html' } }
                         );
                     }
