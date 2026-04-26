@@ -4,35 +4,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     
-    <!-- Web App Manifest -->
     <link rel="manifest" href="/manifest.json">
-    
-    <!-- Для Android / Chrome -->
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="theme-color" content="#4CAF50">
-    
-    <!-- Для iOS (Apple) -->
     <link rel="apple-touch-icon" href="/icons/icon-152x152.png">
-    <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Заметки">
-    
-    <!-- Для Windows -->
-    <meta name="msapplication-TileImage" content="/icons/icon-144x144.png">
-    <meta name="msapplication-TileColor" content="#4CAF50">
-    
-    <!-- Обычная favicon -->
     <link rel="icon" href="icons/favicon.ico" sizes="16x16" type="image/x-icon">
     
-    <title>Заметки | PWA App Shell</title>
+    <title>Заметки | WebSocket + Push</title>
     <link rel="stylesheet" href="https://unpkg.com/chota@latest">
     
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
         
         body {
             max-width: 800px;
@@ -57,10 +41,6 @@
             text-align: center;
         }
         
-        header h1 .no-break {
-            white-space: nowrap;
-        }
-        
         .tabs {
             display: flex;
             gap: 10px;
@@ -77,7 +57,6 @@
             font-size: 16px;
             cursor: pointer;
             transition: all 0.3s;
-            text-align: center;
         }
         
         .tab.active {
@@ -86,22 +65,70 @@
             font-weight: bold;
         }
         
-        .tab:hover:not(.active) {
-            background: rgba(255,255,255,0.3);
+        .notification-buttons {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin: 15px 0;
         }
         
-        main {
-            animation: fadeIn 0.3s ease;
+        .btn-push {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 25px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
         }
         
-        @keyframes fadeIn {
+        .btn-success {
+            background: #4CAF50;
+            color: white;
+        }
+        
+        .btn-danger {
+            background: #f44336;
+            color: white;
+        }
+        
+        .btn-success:hover { background: #45a049; }
+        .btn-danger:hover { background: #d32f2f; }
+        
+        .websocket-status {
+            position: fixed;
+            bottom: 20px;
+            left: 20px;
+            padding: 5px 10px;
+            border-radius: 15px;
+            font-size: 10px;
+            background: #333;
+            color: white;
+        }
+        
+        .websocket-status.connected { background: #4CAF50; }
+        .websocket-status.disconnected { background: #f44336; }
+        
+        .floating-notification {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: #4CAF50;
+            color: white;
+            padding: 12px 20px;
+            border-radius: 8px;
+            z-index: 1000;
+            animation: slideIn 0.3s ease;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+        }
+        
+        @keyframes slideIn {
             from {
+                transform: translateX(100%);
                 opacity: 0;
-                transform: translateY(10px);
             }
             to {
+                transform: translateX(0);
                 opacity: 1;
-                transform: translateY(0);
             }
         }
         
@@ -113,102 +140,39 @@
             border-radius: 20px;
             font-size: 12px;
             font-weight: bold;
-            z-index: 1000;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
         }
         
-        .status.online {
-            background: #4CAF50;
-            color: white;
-        }
-        
-        .status.offline {
-            background: #ff9800;
-            color: white;
-        }
-        
-        .install-banner {
-            background: linear-gradient(135deg, #4CAF50, #45a049);
-            color: white;
-            padding: 12px 20px;
-            border-radius: 10px;
-            margin-bottom: 20px;
-            display: none;
-            justify-content: space-between;
-            align-items: center;
-            animation: slideDown 0.5s ease;
-        }
-        
-        @keyframes slideDown {
-            from {
-                transform: translateY(-100%);
-                opacity: 0;
-            }
-            to {
-                transform: translateY(0);
-                opacity: 1;
-            }
-        }
-        
-        .install-banner button {
-            background: white;
-            color: #4CAF50;
-            border: none;
-            padding: 8px 20px;
-            border-radius: 25px;
-            cursor: pointer;
-            font-weight: bold;
-        }
-        
-        .loader {
-            text-align: center;
-            padding: 40px;
-            color: #666;
-        }
-        
-        .spinner {
-            display: inline-block;
-            width: 30px;
-            height: 30px;
-            border: 3px solid #f3f3f3;
-            border-top: 3px solid #4CAF50;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-        }
-        
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
+        .status.online { background: #4CAF50; color: white; }
+        .status.offline { background: #ff9800; color: white; }
     </style>
 </head>
 <body>
     <header>
-        <h1>📝 А вот и <span class="no-break">«Заметки» – наше первое</span><br>
-        <span class="no-break">оффлайн-приложение</span></h1>
+        <h1>📝 А вот и «Заметки» – наше первое<br>оффлайн-приложение</h1>
         <nav>
             <div class="tabs is-center">
-                <button id="home-btn" class="tab active col-6">🏠 Главная</button>
-                <button id="about-btn" class="tab col-6">ℹ️ О приложении</button>
+                <button id="home-btn" class="tab active">🏠 Главная</button>
+                <button id="about-btn" class="tab">ℹ️ О приложении</button>
             </div>
         </nav>
     </header>
     
-    <!-- Основной контейнер для динамического контента -->
-    <main id="app-content" class="container" style="margin-top: 2rem;">
-        <div class="loader">
+    <!-- Кнопки управления уведомлениями -->
+    <div class="notification-buttons">
+        <button id="enable-push" class="btn-push btn-success">🔔 Включить уведомления</button>
+        <button id="disable-push" class="btn-push btn-danger" style="display:none;">🔕 Отключить уведомления</button>
+    </div>
+    
+    <main id="app-content" style="margin-top: 1rem;">
+        <div style="text-align: center; padding: 40px;">
             <div class="spinner"></div>
             <p>Загрузка...</p>
         </div>
     </main>
     
-    <div id="install-banner" class="install-banner">
-        <span>📱 Установите приложение на устройство</span>
-        <button id="install-btn">Установить</button>
-    </div>
-    
     <div id="network-status" class="status online">✅ Онлайн</div>
     
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

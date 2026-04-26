@@ -1,15 +1,117 @@
-// Элементы DOM
+// ============ WebSocket подключение ============
+const socket = io('http://localhost:3001');
+
+// Отслеживание статуса WebSocket
+socket.on('connect', () => {
+    console.log('✅ WebSocket подключён:', socket.id);
+    showWebSocketStatus(true);
+});
+
+socket.on('disconnect', () => {
+    console.log('❌ WebSocket отключён');
+    showWebSocketStatus(false);
+});
+
+// Получение события от других клиентов
+socket.on('taskAdded', (task) => {
+    console.log('📨 Получена задача от другого клиента:', task);
+    showFloatingNotification(`📝 Новая задача: ${task.text}`);
+});
+
+// ============ Вспомогательные функции ============
+function showWebSocketStatus(connected) {
+    let statusDiv = document.getElementById('ws-status');
+    if (!statusDiv) {
+        statusDiv = document.createElement('div');
+        statusDiv.id = 'ws-status';
+        statusDiv.className = 'websocket-status';
+        document.body.appendChild(statusDiv);
+    }
+    statusDiv.className = `websocket-status ${connected ? 'connected' : 'disconnected'}`;
+    statusDiv.textContent = connected ? '🔌 WebSocket: Connected' : '🔌 WebSocket: Disconnected';
+}
+
+function showFloatingNotification(message) {
+    const notification = document.createElement('div');
+    notification.className = 'floating-notification';
+    notification.textContent = message;
+    document.body.appendChild(notification);
+    setTimeout(() => notification.remove(), 3000);
+}
+
+// ============ Преобразование VAPID ключа ============
+function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - base64String.length % 4) % 4);
+    const base64 = (base64String + padding).replace(/\-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+        outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+}
+
+// ВАШ ПУБЛИЧНЫЙ VAPID КЛЮЧ (замените на сгенерированный)
+const VAPID_PUBLIC_KEY = 'BHXPqdKEJUt2fz9OTTSuW6-ApsYh6-sdPLmVFQjOLeckAW7ocXhBfC_T5XsMBCspYFVlbLen3e9eEDA8jO55JcE';
+
+// ============ Push-уведомления ============
+async function subscribeToPush() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+        alert('Push-уведомления не поддерживаются в этом браузере');
+        return;
+    }
+    
+    try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+        });
+        
+        const response = await fetch('http://localhost:3001/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(subscription)
+        });
+        
+        if (response.ok) {
+            console.log('✅ Подписка на push отправлена на сервер');
+            return true;
+        }
+    } catch (err) {
+        console.error('❌ Ошибка подписки на push:', err);
+        alert('Ошибка подписки на уведомления: ' + err.message);
+        return false;
+    }
+}
+
+async function unsubscribeFromPush() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    
+    try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        
+        if (subscription) {
+            await fetch('http://localhost:3001/unsubscribe', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ endpoint: subscription.endpoint })
+            });
+            
+            await subscription.unsubscribe();
+            console.log('✅ Отписка от push выполнена');
+        }
+    } catch (err) {
+        console.error('❌ Ошибка отписки:', err);
+    }
+}
+
+// ============ Навигация и контент ============
 const contentDiv = document.getElementById('app-content');
 const homeBtn = document.getElementById('home-btn');
 const aboutBtn = document.getElementById('about-btn');
-const statusDiv = document.getElementById('network-status');
 
-// Переменная для отслеживания установки PWA
-let deferredPrompt = null;
-const installBanner = document.getElementById('install-banner');
-const installBtn = document.getElementById('install-btn');
-
-// Функция для установки активной кнопки
 function setActiveButton(activeId) {
     [homeBtn, aboutBtn].forEach(btn => {
         if (btn) btn.classList.remove('active');
@@ -18,36 +120,23 @@ function setActiveButton(activeId) {
     if (activeBtn) activeBtn.classList.add('active');
 }
 
-// Функция загрузки контента
 async function loadContent(page) {
     try {
-        // Показываем загрузчик
-        contentDiv.innerHTML = '<div class="loader"><div class="spinner"></div><p>Загрузка...</p></div>';
-        
+        contentDiv.innerHTML = '<div style="text-align:center;padding:40px;">Загрузка...</div>';
         const response = await fetch(`/content/${page}.html`);
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-        }
         const html = await response.text();
         contentDiv.innerHTML = html;
         
-        // Если загружена главная страница, инициализируем функционал заметок
         if (page === 'home') {
             initNotes();
         }
     } catch (err) {
-        console.error('Ошибка загрузки страницы:', err);
-        contentDiv.innerHTML = `
-            <div class="is-center text-error" style="text-align: center; padding: 40px;">
-                <h2>😔 Ошибка загрузки страницы</h2>
-                <p>Проверьте подключение к интернету</p>
-                <button onclick="location.reload()" style="background: #4CAF50; color: white; border: none; border-radius: 8px; padding: 10px 20px; margin-top: 15px; cursor: pointer;">Обновить</button>
-            </div>
-        `;
+        console.error('Ошибка загрузки:', err);
+        contentDiv.innerHTML = '<p style="text-align:center;color:red;">Ошибка загрузки страницы</p>';
     }
 }
 
-// Инициализация функционала заметок
+// ============ Функционал заметок ============
 function initNotes() {
     const form = document.getElementById('note-form');
     const input = document.getElementById('note-input');
@@ -55,25 +144,23 @@ function initNotes() {
     const clearBtn = document.getElementById('clear-all');
     const statsDiv = document.getElementById('stats');
     
-    if (!form || !list) return;
+    if (!form) return;
     
-    // Загрузка заметок из localStorage
     function loadNotes() {
         const notes = JSON.parse(localStorage.getItem('notes') || '[]');
         if (notes.length === 0) {
-            list.innerHTML = '<li style="text-align: center; color: #888; padding: 20px;">📭 Нет заметок. Добавьте первую!</li>';
+            list.innerHTML = '<li style="text-align:center;color:#888;padding:20px;">📭 Нет заметок</li>';
             if (statsDiv) statsDiv.innerHTML = 'Всего заметок: 0';
         } else {
             list.innerHTML = notes.map((note, index) => `
-                <li style="background: white; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
-                    <span>${escapeHtml(note)}</span>
-                    <button class="delete-btn" data-index="${index}" style="background: #ff4444; color: white; border: none; border-radius: 5px; padding: 5px 12px; cursor: pointer;">Удалить</button>
+                <li style="background:white;padding:12px 15px;margin-bottom:8px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;">
+                    <span>${escapeHtml(typeof note === 'string' ? note : note.text)}</span>
+                    <button class="delete-btn" data-index="${index}" style="background:#ff4444;color:white;border:none;border-radius:5px;padding:5px 12px;cursor:pointer;">Удалить</button>
                 </li>
             `).join('');
             if (statsDiv) statsDiv.innerHTML = `Всего заметок: ${notes.length}`;
         }
         
-        // Добавляем обработчики для кнопок удаления
         document.querySelectorAll('.delete-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 const index = parseInt(btn.dataset.index);
@@ -90,9 +177,14 @@ function initNotes() {
     
     function addNote(text) {
         const notes = JSON.parse(localStorage.getItem('notes') || '[]');
-        notes.push(text);
+        const newNote = { id: Date.now(), text: text, datetime: new Date().toLocaleString() };
+        notes.push(newNote);
         localStorage.setItem('notes', JSON.stringify(notes));
         loadNotes();
+        
+        // Отправляем событие через WebSocket на сервер
+        socket.emit('newTask', { text: text, id: newNote.id, datetime: newNote.datetime });
+        console.log('📤 Отправлено событие newTask:', text);
     }
     
     function deleteNote(index) {
@@ -109,7 +201,6 @@ function initNotes() {
         }
     }
     
-    // Обработчики событий
     form.addEventListener('submit', (e) => {
         e.preventDefault();
         const text = input.value.trim();
@@ -119,129 +210,90 @@ function initNotes() {
         }
     });
     
-    if (clearBtn) {
-        clearBtn.addEventListener('click', clearAllNotes);
-    }
+    if (clearBtn) clearBtn.addEventListener('click', clearAllNotes);
     
-    // Первоначальная загрузка
     loadNotes();
 }
 
-// Обновление статуса сети
-function updateNetworkStatus() {
-    if (navigator.onLine) {
-        statusDiv.className = 'status online';
-        statusDiv.innerHTML = '✅ Онлайн';
-    } else {
-        statusDiv.className = 'status offline';
-        statusDiv.innerHTML = '📴 Офлайн (работает из кэша)';
-    }
-}
-
-// Обработчики навигации
-if (homeBtn) {
-    homeBtn.addEventListener('click', () => {
-        setActiveButton('home-btn');
-        loadContent('home');
-    });
-}
-
-if (aboutBtn) {
-    aboutBtn.addEventListener('click', () => {
-        setActiveButton('about-btn');
-        loadContent('about');
-    });
-}
-
-// Следим за изменением статуса сети
-window.addEventListener('online', updateNetworkStatus);
-window.addEventListener('offline', updateNetworkStatus);
-
-// Обработка установки PWA
-window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    deferredPrompt = e;
-    if (installBanner) {
-        installBanner.style.display = 'flex';
-    }
-    console.log('beforeinstallprompt сработал - приложение можно установить');
+// ============ Инициализация ============
+if (homeBtn) homeBtn.addEventListener('click', () => {
+    setActiveButton('home-btn');
+    loadContent('home');
 });
 
-if (installBtn) {
-    installBtn.addEventListener('click', async () => {
-        if (deferredPrompt) {
-            deferredPrompt.prompt();
-            const { outcome } = await deferredPrompt.userChoice;
-            console.log(`Результат установки: ${outcome}`);
-            deferredPrompt = null;
-            if (installBanner) {
-                installBanner.style.display = 'none';
-            }
-        }
-    });
-}
-
-window.addEventListener('appinstalled', () => {
-    console.log('PWA установлено');
-    if (installBanner) {
-        installBanner.style.display = 'none';
-    }
-    deferredPrompt = null;
+if (aboutBtn) aboutBtn.addEventListener('click', () => {
+    setActiveButton('about-btn');
+    loadContent('about');
 });
 
-// Первоначальная загрузка
-updateNetworkStatus();
-
-// Загружаем главную страницу по умолчанию
 loadContent('home');
 
-// Регистрация Service Worker
+// ============ Статус сети ============
+function updateNetworkStatus() {
+    const statusDiv = document.getElementById('network-status');
+    if (statusDiv) {
+        if (navigator.onLine) {
+            statusDiv.className = 'status online';
+            statusDiv.innerHTML = '✅ Онлайн';
+        } else {
+            statusDiv.className = 'status offline';
+            statusDiv.innerHTML = '📴 Офлайн';
+        }
+    }
+}
+
+window.addEventListener('online', updateNetworkStatus);
+window.addEventListener('offline', updateNetworkStatus);
+updateNetworkStatus();
+
+// ============ Регистрация Service Worker и Push-кнопки ============
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', async () => {
         try {
             const registration = await navigator.serviceWorker.register('/sw.js');
-            console.log('ServiceWorker зарегистрирован. Scope:', registration.scope);
+            console.log('✅ ServiceWorker зарегистрирован');
             
-            registration.onupdatefound = () => {
-                const installingWorker = registration.installing;
-                if (installingWorker) {
-                    installingWorker.onstatechange = () => {
-                        if (installingWorker.state === 'installed') {
-                            if (navigator.serviceWorker.controller) {
-                                console.log('Новая версия готова! Обновите страницу.');
-                                showUpdateNotification();
-                            } else {
-                                console.log('Контент закэширован для офлайн-работы');
-                            }
-                        }
-                    };
+            const enableBtn = document.getElementById('enable-push');
+            const disableBtn = document.getElementById('disable-push');
+            
+            if (enableBtn && disableBtn) {
+                // Проверяем существующую подписку
+                const subscription = await registration.pushManager.getSubscription();
+                if (subscription) {
+                    enableBtn.style.display = 'none';
+                    disableBtn.style.display = 'inline-block';
                 }
-            };
+                
+                enableBtn.addEventListener('click', async () => {
+                    // Запрашиваем разрешение на уведомления
+                    if (Notification.permission === 'denied') {
+                        alert('Уведомления запрещены. Разрешите их в настройках браузера.');
+                        return;
+                    }
+                    
+                    if (Notification.permission === 'default') {
+                        const permission = await Notification.requestPermission();
+                        if (permission !== 'granted') {
+                            alert('Необходимо разрешить уведомления.');
+                            return;
+                        }
+                    }
+                    
+                    const success = await subscribeToPush();
+                    if (success) {
+                        enableBtn.style.display = 'none';
+                        disableBtn.style.display = 'inline-block';
+                    }
+                });
+                
+                disableBtn.addEventListener('click', async () => {
+                    await unsubscribeFromPush();
+                    disableBtn.style.display = 'none';
+                    enableBtn.style.display = 'inline-block';
+                });
+            }
         } catch (err) {
-            console.error('Ошибка регистрации ServiceWorker:', err);
+            console.error('❌ Ошибка регистрации ServiceWorker:', err);
         }
     });
-} else {
-    console.warn('Service Worker не поддерживается браузером');
-}
-
-function showUpdateNotification() {
-    const notification = document.createElement('div');
-    notification.style.cssText = `
-        position: fixed;
-        bottom: 80px;
-        right: 20px;
-        background: #4CAF50;
-        color: white;
-        padding: 10px 20px;
-        border-radius: 25px;
-        font-size: 14px;
-        z-index: 1000;
-        cursor: pointer;
-        box-shadow: 0 2px 10px rgba(0,0,0,0.2);
-    `;
-    notification.innerHTML = '🔄 Доступна новая версия! Нажмите для обновления.';
-    notification.onclick = () => window.location.reload();
-    document.body.appendChild(notification);
-    setTimeout(() => notification.remove(), 10000);
 }
