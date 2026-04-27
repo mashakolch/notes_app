@@ -1,5 +1,5 @@
-const STATIC_CACHE_NAME = 'app-shell-v3';
-const DYNAMIC_CACHE_NAME = 'dynamic-content-v2';
+const STATIC_CACHE_NAME = 'app-shell-v4';
+const DYNAMIC_CACHE_NAME = 'dynamic-content-v3';
 
 const STATIC_ASSETS = [
     '/',
@@ -36,18 +36,19 @@ self.addEventListener('activate', event => {
     );
 });
 
-// ============ ОБРАБОТЧИК PUSH-УВЕДОМЛЕНИЙ ============
 self.addEventListener('push', (event) => {
     console.log('[SW] Получено push-уведомление', event);
     
     let data = { 
-        title: '📝 Новое уведомление', 
-        body: 'У вас новое событие!' 
+        title: 'Напоминание', 
+        body: 'У вас запланировано событие!',
+        reminderId: null
     };
     
     if (event.data) {
         try {
             data = event.data.json();
+            console.log('[SW] Данные уведомления:', data);
         } catch (e) {
             data.body = event.data.text();
         }
@@ -60,27 +61,65 @@ self.addEventListener('push', (event) => {
         vibrate: [200, 100, 200],
         timestamp: Date.now(),
         data: {
+            reminderId: data.reminderId,
             url: '/'
         }
     };
+    
+    if (data.reminderId) {
+        options.actions = [
+            {
+                action: 'snooze',
+                title: 'Отложить на 5 минут'
+            },
+            {
+                action: 'close',
+                title: 'Закрыть'
+            }
+        ];
+        console.log('[SW] Добавлена кнопка "Отложить" для напоминания', data.reminderId);
+    }
     
     event.waitUntil(
         self.registration.showNotification(data.title, options)
     );
 });
 
-// Обработчик клика по уведомлению
 self.addEventListener('notificationclick', (event) => {
-    console.log('[SW] Клик по уведомлению', event);
+    console.log('[SW] Клик по уведомлению', event.action);
     
-    event.notification.close();
+    const notification = event.notification;
+    const action = event.action;
     
-    event.waitUntil(
-        clients.openWindow('/')
-    );
+    notification.close();
+    
+    if (action === 'snooze') {
+        const reminderId = notification.data.reminderId;
+        console.log('[SW] Откладывание напоминания:', reminderId);
+        
+        // Отправляем запрос на сервер для откладывания
+        event.waitUntil(
+            fetch(`/snooze?reminderId=${reminderId}`, { method: 'POST' })
+                .then(response => {
+                    if (response.ok) {
+                        console.log('[SW] Напоминание успешно отложено');
+                        // Показываем уведомление об откладывании
+                        return self.registration.showNotification(' Напоминание отложено', {
+                            body: 'Вы получите его снова через 5 минут',
+                            icon: '/icons/icon-128x128.png'
+                        });
+                    }
+                })
+                .catch(err => console.error('[SW] Ошибка откладывания:', err))
+        );
+    } else {
+        event.waitUntil(
+            clients.openWindow('/')
+        );
+    }
 });
 
-// ============ FETCH-обработчик ============
+
 self.addEventListener('fetch', event => {
     const url = new URL(event.request.url);
     

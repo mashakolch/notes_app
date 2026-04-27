@@ -6,17 +6,13 @@ const bodyParser = require('body-parser');
 const cors = require('cors');
 const path = require('path');
 
-// ============ ВАШИ VAPID КЛЮЧИ (замените на сгенерированные) ============
-// Запустите команду: npx web-push generate-vapid-keys
-// и вставьте полученные ключи сюда:
 const vapidKeys = {
-    publicKey: 'BHXPqdKEJUt2fz9OTTSuW6-ApsYh6-sdPLmVFQjOLeckAW7ocXhBfC_T5XsMBCspYFVlbLen3e9eEDA8jO55JcE',   // Замените!
-    privateKey: '_0mJXwQyK0qxBKGZRHF2dYI5oiz5QAgfl5Z3BBV4HpQ'   // Замените!
+    publicKey: 'BHR97sEUtXOrh8NiiURjtblACAQCGM1FVKlCunU7niBYA0PhR9YTrwUVeDHr5XAbdXaK9UegBcAoMdp1ZgSnWW4',
+    privateKey: '9v7EA1bkjoEGjZBo2gTPO6aiKlnBgS9mCOJf_k5Jaxk'
 };
 
-// Настройка web-push
 webpush.setVapidDetails(
-    'mailto:your-email@example.com',  // Замените на свой email
+    'mailto:your-email@example.com',
     vapidKeys.publicKey,
     vapidKeys.privateKey
 );
@@ -24,143 +20,198 @@ webpush.setVapidDetails(
 const app = express();
 app.use(cors());
 app.use(bodyParser.json());
-
-// Раздача статических файлов
 app.use(express.static(path.join(__dirname, './')));
 
-// Хранилище push-подписок (в реальном приложении используйте БД)
 let subscriptions = [];
 
-// Создание HTTP сервера
-const server = http.createServer(app);
 
-// Настройка Socket.IO
+const reminders = new Map();
+
+const server = http.createServer(app);
 const io = socketIo(server, {
-    cors: {
-        origin: "*",
-        methods: ["GET", "POST"]
-    }
+    cors: { origin: "*", methods: ["GET", "POST"] }
 });
 
-// ============ WebSocket обработчики ============
 io.on('connection', (socket) => {
-    console.log('🔌 Клиент подключён:', socket.id);
+    console.log('Клиент подключён:', socket.id);
 
-    // Обработка события 'newTask' от клиента
+    // Обычная задача
     socket.on('newTask', (task) => {
-        console.log('📝 Новая задача от клиента:', task);
-        
-        // Рассылаем событие ВСЕМ подключённым клиентам
+        console.log(' Новая задача от клиента:', task);
         io.emit('taskAdded', task);
         
-        // Формируем payload для push-уведомления
         const payload = JSON.stringify({
-            title: '📝 Новая задача',
+            title: 'Новая задача',
             body: task.text,
             timestamp: new Date().toLocaleTimeString()
         });
         
-        // Отправляем push-уведомление всем подписанным клиентам
         subscriptions.forEach((subscription, index) => {
             webpush.sendNotification(subscription, payload)
-                .then(() => {
-                    console.log('✅ Push-уведомление отправлено подписке', index + 1);
-                })
                 .catch(err => {
-                    console.error('❌ Ошибка отправки push:', err);
-                    // Если подписка недействительна, удаляем её
+                    console.error('Ошибка отправки push:', err);
                     if (err.statusCode === 410) {
                         subscriptions = subscriptions.filter(sub => sub.endpoint !== subscription.endpoint);
-                        console.log('🗑️ Удалена недействительная подписка');
                     }
                 });
         });
     });
     
+    socket.on('newReminder', (reminder) => {
+        const { id, text, reminderTime } = reminder;
+        const delay = reminderTime - Date.now();
+        
+        console.log(`Новое напоминание: ID=${id}, текст="${text}", задержка=${Math.round(delay/1000)}с`);
+        
+        if (delay <= 0) {
+            console.log('Время напоминания уже прошло');
+            return;
+        }
+        
+        // Сохраняем таймер
+        const timeoutId = setTimeout(() => {
+            console.log(`Сработало напоминание! ID=${id}, текст="${text}"`);
+            
+            const payload = JSON.stringify({
+                title: 'Напоминание',
+                body: text,
+                reminderId: id
+            });
+            
+            subscriptions.forEach(sub => {
+                webpush.sendNotification(sub, payload)
+                    .then(() => console.log(` Push отправлен для напоминания ${id}`))
+                    .catch(err => console.error(` Push error для ${id}:`, err));
+            });
+            
+            // Удаляем напоминание из хранилища после отправки
+            reminders.delete(id);
+            console.log(` Напоминание ${id} удалено из хранилища`);
+        }, delay);
+        
+        reminders.set(id, { 
+            timeoutId, 
+            text, 
+            reminderTime,
+            socketId: socket.id
+        });
+        
+        console.log(`Напоминание ${id} запланировано на ${new Date(reminderTime).toLocaleString()}`);
+        console.log(` Всего активных напоминаний: ${reminders.size}`);
+    });
+    
+    socket.on('deleteReminder', ({ id }) => {
+        if (reminders.has(id)) {
+            const reminder = reminders.get(id);
+            clearTimeout(reminder.timeoutId);
+            reminders.delete(id);
+            console.log(` Напоминание ${id} удалено по запросу клиента`);
+        }
+    });
+    
     socket.on('disconnect', () => {
-        console.log('🔌 Клиент отключён:', socket.id);
+        console.log(' Клиент отключён:', socket.id);
     });
 });
 
-// ============ Эндпоинты для управления push-подписками ============
+app.post('/snooze', (req, res) => {
+    const reminderId = parseInt(req.query.reminderId, 10);
+    
+    console.log(` Запрос на откладывание напоминания ${reminderId}`);
+    
+    if (!reminderId || !reminders.has(reminderId)) {
+        console.log(`Напоминание ${reminderId} не найдено`);
+        return res.status(400).json({ error: 'Reminder not found' });
+    }
+    
+    const reminder = reminders.get(reminderId);
+    
+    // Отменяем предыдущий таймер
+    clearTimeout(reminder.timeoutId);
+    console.log(` Отменён старый таймер для ${reminderId}`);
+    
+    // Устанавливаем новый через 5 минут (300 000 мс)
+    const snoozeDelay = 5 * 60 * 1000;
+    const newReminderTime = Date.now() + snoozeDelay;
+    
+    const newTimeoutId = setTimeout(() => {
+        console.log(` Сработало ОТЛОЖЕННОЕ напоминание! ID=${reminderId}, текст="${reminder.text}"`);
+        
+        const payload = JSON.stringify({
+            title: 'Напоминание (отложено)',
+            body: reminder.text,
+            reminderId: reminderId
+        });
+        
+        subscriptions.forEach(sub => {
+            webpush.sendNotification(sub, payload)
+                .catch(err => console.error('Push error:', err));
+        });
+        
+        reminders.delete(reminderId);
+        console.log(`Отложенное напоминание ${reminderId} удалено из хранилища`);
+    }, snoozeDelay);
+    
+    // Обновляем хранилище
+    reminders.set(reminderId, {
+        timeoutId: newTimeoutId,
+        text: reminder.text,
+        reminderTime: newReminderTime,
+        socketId: reminder.socketId
+    });
+    
+    console.log(`Напоминание ${reminderId} отложено на 5 минут. Новое время: ${new Date(newReminderTime).toLocaleString()}`);
+    console.log(` Всего активных напоминаний: ${reminders.size}`);
+    
+    res.status(200).json({ 
+        message: 'Reminder snoozed for 5 minutes',
+        newTime: newReminderTime
+    });
+});
 
-// Сохранение подписки
 app.post('/subscribe', (req, res) => {
     const subscription = req.body;
-    
-    // Проверяем, нет ли уже такой подписки
     const exists = subscriptions.some(sub => sub.endpoint === subscription.endpoint);
     
     if (!exists) {
         subscriptions.push(subscription);
-        console.log('✅ Подписка сохранена. Всего подписок:', subscriptions.length);
-    } else {
-        console.log('ℹ️ Подписка уже существует');
+        console.log(' Подписка сохранена. Всего подписок:', subscriptions.length);
     }
     
-    res.status(201).json({ 
-        message: 'Подписка сохранена',
-        totalSubscriptions: subscriptions.length
-    });
+    res.status(201).json({ message: 'Подписка сохранена' });
 });
 
-// Удаление подписки
 app.post('/unsubscribe', (req, res) => {
     const { endpoint } = req.body;
-    const beforeCount = subscriptions.length;
-    
     subscriptions = subscriptions.filter(sub => sub.endpoint !== endpoint);
-    
-    console.log(`🗑️ Подписка удалена. Было: ${beforeCount}, Стало: ${subscriptions.length}`);
-    
-    res.status(200).json({ 
-        message: 'Подписка удалена',
-        totalSubscriptions: subscriptions.length
+    console.log('Подписка удалена. Всего подписок:', subscriptions.length);
+    res.status(200).json({ message: 'Подписка удалена' });
+});
+
+// Получение статистики (для отладки)
+app.get('/stats', (req, res) => {
+    res.json({
+        totalSubscriptions: subscriptions.length,
+        activeReminders: reminders.size,
+        remindersList: Array.from(reminders.entries()).map(([id, data]) => ({
+            id,
+            text: data.text,
+            reminderTime: new Date(data.reminderTime).toLocaleString()
+        }))
     });
 });
 
-// Получение всех подписок (для отладки)
-app.get('/subscriptions', (req, res) => {
-    res.json({ 
-        total: subscriptions.length,
-        subscriptions: subscriptions.map(s => ({ endpoint: s.endpoint }))
-    });
-});
 
-// Отправка тестового уведомления
-app.post('/test-notification', async (req, res) => {
-    const { message } = req.body;
-    const payload = JSON.stringify({
-        title: '🔔 Тестовое уведомление',
-        body: message || 'Это тестовое push-уведомление!',
-        timestamp: new Date().toLocaleTimeString()
-    });
-    
-    let sentCount = 0;
-    
-    for (const subscription of subscriptions) {
-        try {
-            await webpush.sendNotification(subscription, payload);
-            sentCount++;
-        } catch (err) {
-            console.error('Ошибка:', err);
-        }
-    }
-    
-    res.json({ message: `Отправлено ${sentCount} уведомлений` });
-});
-
-// ============ Запуск сервера ============
 const PORT = 3001;
 server.listen(PORT, () => {
     console.log(`
-    ╔═══════════════════════════════════════════════════════════════╗
-    ║              PWA Сервер запущен с WebSocket + Push            ║
-    ╠═══════════════════════════════════════════════════════════════╣
-    ║  Адрес:              http://localhost:${PORT}                    ║
-    ║  WebSocket:          ws://localhost:${PORT}                      ║
-    ║  VAPID Public Key:   ${vapidKeys.publicKey.substring(0, 30)}...  ║
-    ║  Активных подписок:  ${subscriptions.length}                                       ║
-    ╚═══════════════════════════════════════════════════════════════╝
+    ╔═══════════════════════════════════════════════════════════════════╗
+    ║              PWA Сервер с поддержкой НАПОМИНАНИЙ                  ║
+    ╠═══════════════════════════════════════════════════════════════════╣
+    ║  Адрес:              http://localhost:${PORT}                        ║
+    ║  WebSocket:          ws://localhost:${PORT}                          ║
+    ║  Напоминания:         Активны                                     ║
+    ║  Откладывание:        Доступно (кнопка в уведомлении)             ║
+    ╚═══════════════════════════════════════════════════════════════════╝
     `);
 });

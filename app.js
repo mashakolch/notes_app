@@ -52,13 +52,13 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 // ВАШ ПУБЛИЧНЫЙ VAPID КЛЮЧ (замените на сгенерированный)
-const VAPID_PUBLIC_KEY = 'BHXPqdKEJUt2fz9OTTSuW6-ApsYh6-sdPLmVFQjOLeckAW7ocXhBfC_T5XsMBCspYFVlbLen3e9eEDA8jO55JcE';
+const VAPID_PUBLIC_KEY = 'BHR97sEUtXOrh8NiiURjtblACAQCGM1FVKlCunU7niBYA0PhR9YTrwUVeDHr5XAbdXaK9UegBcAoMdp1ZgSnWW4';
 
 // ============ Push-уведомления ============
 async function subscribeToPush() {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
         alert('Push-уведомления не поддерживаются в этом браузере');
-        return;
+        return false;
     }
     
     try {
@@ -136,13 +136,19 @@ async function loadContent(page) {
     }
 }
 
-// ============ Функционал заметок ============
+// ============ Функционал заметок с напоминаниями ============
 function initNotes() {
+    // Обычная форма
     const form = document.getElementById('note-form');
     const input = document.getElementById('note-input');
     const list = document.getElementById('notes-list');
     const clearBtn = document.getElementById('clear-all');
     const statsDiv = document.getElementById('stats');
+    
+    // Форма напоминаний
+    const reminderForm = document.getElementById('reminder-form');
+    const reminderText = document.getElementById('reminder-text');
+    const reminderTime = document.getElementById('reminder-time');
     
     if (!form) return;
     
@@ -152,12 +158,29 @@ function initNotes() {
             list.innerHTML = '<li style="text-align:center;color:#888;padding:20px;">📭 Нет заметок</li>';
             if (statsDiv) statsDiv.innerHTML = 'Всего заметок: 0';
         } else {
-            list.innerHTML = notes.map((note, index) => `
-                <li style="background:white;padding:12px 15px;margin-bottom:8px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;">
-                    <span>${escapeHtml(typeof note === 'string' ? note : note.text)}</span>
-                    <button class="delete-btn" data-index="${index}" style="background:#ff4444;color:white;border:none;border-radius:5px;padding:5px 12px;cursor:pointer;">Удалить</button>
-                </li>
-            `).join('');
+            list.innerHTML = notes.map((note, index) => {
+                let reminderInfo = '';
+                if (note.reminder) {
+                    const date = new Date(note.reminder);
+                    const isExpired = note.reminder < Date.now();
+                    reminderInfo = `<br><small style="color: ${isExpired ? '#999' : '#ff9800'};">
+                        ⏰ Напоминание: ${date.toLocaleString()}
+                        ${isExpired ? ' (прошло)' : ''}
+                    </small>`;
+                }
+                return `
+                    <li style="background:white;padding:12px 15px;margin-bottom:8px;border-radius:8px;display:flex;justify-content:space-between;align-items:flex-start;box-shadow:0 1px 3px rgba(0,0,0,0.1);">
+                        <div style="flex:1;">
+                            <span>${escapeHtml(typeof note === 'string' ? note : note.text)}</span>
+                            ${reminderInfo}
+                            <small style="display:block;color:#999;font-size:10px;margin-top:5px;">
+                                ID: ${note.id}
+                            </small>
+                        </div>
+                        <button class="delete-btn" data-index="${index}" style="background:#ff4444;color:white;border:none;border-radius:5px;padding:5px 12px;cursor:pointer;">Удалить</button>
+                    </li>
+                `;
+            }).join('');
             if (statsDiv) statsDiv.innerHTML = `Всего заметок: ${notes.length}`;
         }
         
@@ -175,9 +198,15 @@ function initNotes() {
         return div.innerHTML;
     }
     
+    // Обычное добавление заметки
     function addNote(text) {
         const notes = JSON.parse(localStorage.getItem('notes') || '[]');
-        const newNote = { id: Date.now(), text: text, datetime: new Date().toLocaleString() };
+        const newNote = { 
+            id: Date.now(), 
+            text: text, 
+            datetime: new Date().toLocaleString(),
+            reminder: null
+        };
         notes.push(newNote);
         localStorage.setItem('notes', JSON.stringify(notes));
         loadNotes();
@@ -187,20 +216,59 @@ function initNotes() {
         console.log('📤 Отправлено событие newTask:', text);
     }
     
+    // Добавление заметки с напоминанием
+    function addReminder(text, reminderTimestamp) {
+        const notes = JSON.parse(localStorage.getItem('notes') || '[]');
+        const newNote = {
+            id: Date.now(),
+            text: text,
+            datetime: new Date().toLocaleString(),
+            reminder: reminderTimestamp
+        };
+        notes.push(newNote);
+        localStorage.setItem('notes', JSON.stringify(notes));
+        loadNotes();
+        
+        // Отправляем событие на сервер для планирования push-уведомления
+        socket.emit('newReminder', {
+            id: newNote.id,
+            text: text,
+            reminderTime: reminderTimestamp
+        });
+        console.log('⏰ Отправлено напоминание на сервер:', { text, reminderTime: new Date(reminderTimestamp).toLocaleString() });
+        
+        showFloatingNotification(`⏰ Напоминание установлено на ${new Date(reminderTimestamp).toLocaleString()}`);
+    }
+    
     function deleteNote(index) {
         const notes = JSON.parse(localStorage.getItem('notes') || '[]');
+        const deletedNote = notes[index];
         notes.splice(index, 1);
         localStorage.setItem('notes', JSON.stringify(notes));
         loadNotes();
+        
+        // Сообщаем серверу об удалении напоминания
+        if (deletedNote && deletedNote.reminder) {
+            socket.emit('deleteReminder', { id: deletedNote.id });
+            console.log('🗑️ Удалено напоминание:', deletedNote.id);
+        }
     }
     
     function clearAllNotes() {
         if (confirm('Удалить все заметки?')) {
+            // Сообщаем серверу об удалении всех напоминаний
+            const notes = JSON.parse(localStorage.getItem('notes') || '[]');
+            notes.forEach(note => {
+                if (note.reminder) {
+                    socket.emit('deleteReminder', { id: note.id });
+                }
+            });
             localStorage.setItem('notes', JSON.stringify([]));
             loadNotes();
         }
     }
     
+    // Обработчики форм
     form.addEventListener('submit', (e) => {
         e.preventDefault();
         const text = input.value.trim();
@@ -209,6 +277,30 @@ function initNotes() {
             input.value = '';
         }
     });
+    
+    if (reminderForm) {
+        reminderForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const text = reminderText.value.trim();
+            const reminderTimeValue = reminderTime.value;
+            
+            if (text && reminderTimeValue) {
+                const timestamp = new Date(reminderTimeValue).getTime();
+                const now = Date.now();
+                
+                if (timestamp <= now) {
+                    alert('Время напоминания должно быть в будущем!');
+                    return;
+                }
+                
+                addReminder(text, timestamp);
+                reminderText.value = '';
+                reminderTime.value = '';
+            } else {
+                alert('Заполните текст и время напоминания');
+            }
+        });
+    }
     
     if (clearBtn) clearBtn.addEventListener('click', clearAllNotes);
     
@@ -257,7 +349,6 @@ if ('serviceWorker' in navigator) {
             const disableBtn = document.getElementById('disable-push');
             
             if (enableBtn && disableBtn) {
-                // Проверяем существующую подписку
                 const subscription = await registration.pushManager.getSubscription();
                 if (subscription) {
                     enableBtn.style.display = 'none';
@@ -265,7 +356,6 @@ if ('serviceWorker' in navigator) {
                 }
                 
                 enableBtn.addEventListener('click', async () => {
-                    // Запрашиваем разрешение на уведомления
                     if (Notification.permission === 'denied') {
                         alert('Уведомления запрещены. Разрешите их в настройках браузера.');
                         return;
